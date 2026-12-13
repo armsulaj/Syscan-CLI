@@ -1,0 +1,24 @@
+{
+  "name": "syscan-cli-app",
+  "productName": "Syscan - SIAT, SIEM and AI Pentesting Tool",
+  "version": "2.1.0",
+  "description": "Syscan - SIAT, SIEM and AI Pentesting Tool",
+  "main": "main.js",
+  "author": "armsulaj",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-packager . \"Syscan - SIAT, SIEM and AI Pentesting Tool\" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=dist --icon=assets/Syscan_logo.ico"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "diff": "^5.2.0",
+    "firebase-admin": "^12.7.0",
+    "nodemailer": "^6.10.1",
+    "systeminformation": "^5.23.5"
+  },
+  "devDependencies": {
+    "electron": "^34.5.8",
+    "electron-packager": "^17.1.2"
+  }
+}

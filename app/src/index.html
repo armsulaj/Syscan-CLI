@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Syscan - SIAT, SIEM and AI Pentesting Tool</title>
+<link rel="icon" href="../assets/Syscan_logo.png" />
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <canvas id="galaxyCanvas"></canvas>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand">
+        <img class="brand-logo" id="brandLogo" src="../assets/SyscanCLI_logo.png" alt="" />
+        <div class="brand-text">
+          <div class="brand-title" id="brandTitle">SYSCAN<span>CLI</span></div>
+          <div class="brand-sub" id="versionLabel">v...</div>
+        </div>
+      </div>
+      <div class="mode-switch">
+        <button class="mode-btn active" data-mode="cli">CLI</button>
+        <button class="mode-btn" data-mode="siem">SIEM</button>
+        <button class="mode-btn" data-mode="attk">ATTK</button>
+      </div>
+      <nav id="nav"></nav>
+      <button id="sidebarToggleBtn" class="sidebar-toggle" title="Collapse sidebar" aria-label="Collapse sidebar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        <span>Collapse</span>
+      </button>
+      <div class="sidebar-footer">
+        <div id="adminBadge" class="badge badge-neutral">Checking...</div>
+      </div>
+    </aside>
+    <div class="main-col">
+      <div id="siemSearchBar" class="siem-search-bar">
+        <input class="field-input" id="siemSearchInput" placeholder="Search logs, alerts &amp; cases..." />
+        <div id="siemSearchResults" class="siem-search-results"></div>
+      </div>
+      <main id="content"></main>
+    </div>
+  </div>
+
+  <div id="siemFlyout" class="flyout-panel">
+    <div class="flyout-header">
+      <div class="flyout-title" id="flyoutTitle">Details</div>
+      <button id="flyoutCloseBtn" class="flyout-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="flyout-body" id="flyoutBody"></div>
+  </div>
+
+  <div id="articleDrawer" class="article-drawer">
+    <div class="article-drawer-header">
+      <div class="article-drawer-title" id="articleDrawerTitle">Article</div>
+      <div class="article-drawer-actions">
+        <button id="articleDrawerExternalBtn" class="btn sm" title="Open in your default browser">Open Externally</button>
+        <button id="articleDrawerCloseBtn" class="article-drawer-close" aria-label="Close">&times;</button>
+      </div>
+    </div>
+    <webview id="articleWebview" class="article-webview"></webview>
+  </div>
+
+  <button id="aiNovaBtn" aria-label="Open Syscan AI Assistant">
+    <img class="ai-agent-logo" src="../assets/Syscan-AI.png" alt="" />
+  </button>
+
+  <div id="aiNovaPanel" class="ai-nova-panel">
+    <div class="ai-nova-header">
+      <img class="ai-nova-logo" src="../assets/Syscan-AI.png" alt="" />
+      <div class="ai-nova-heading"><div class="ai-nova-title">Syscan AI</div><div id="aiNovaAppContext" class="ai-nova-app-context">Syscan CLI</div></div>
+      <button id="aiNovaNewChatBtn" class="ai-nova-new-chat" title="Start a new chat">New chat</button>
+      <button id="aiNovaCloseBtn" class="ai-nova-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="ai-nova-context-note"><span class="ai-context-pulse"></span>App and page context <span>·</span> Page data stays private</div>
+    <div id="aiNovaMessages" class="ai-nova-messages"></div>
+    <div id="aiNovaAttachments" class="ai-nova-attachments"></div>
+    <div class="ai-nova-inputrow">
+      <button id="aiNovaAttachBtn" class="ai-nova-attach" title="Attach text files" aria-label="Attach text files">＋</button>
+      <textarea id="aiNovaInput" class="ai-nova-input" placeholder="Ask Syscan AI..." rows="1"></textarea>
+      <button id="aiNovaSendBtn" class="ai-nova-send">&rarr;</button>
+    </div>
+    <div class="ai-nova-footer">Text files are sent only after you confirm the files and provider.</div>
+    <input id="aiNovaFileInput" type="file" accept=".txt,.md,.csv,.json,.log,.xml,.yaml,.yml" multiple hidden />
+  </div>
+
+  <div id="aiAttachmentConfirm" class="ai-confirm-backdrop" hidden>
+    <section class="ai-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="aiConfirmTitle">
+      <div class="ai-confirm-kicker">OUTBOUND FILES</div>
+      <h2 id="aiConfirmTitle">Send these files?</h2>
+      <p id="aiConfirmDestination"></p>
+      <ul id="aiConfirmFileList"></ul>
+      <p class="ai-confirm-note">Only the files listed above and your message will be sent. Page contents are not included.</p>
+      <div class="ai-confirm-actions">
+        <button id="aiConfirmCancelBtn" class="btn">Cancel</button>
+        <button id="aiConfirmSendBtn" class="btn primary">Send to provider</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="shared/shared.js"></script>
+  <script src="shared/galaxy-bg.js"></script>
+  <script src="cli/renderer.js"></script>
+  <script src="siem/siem.js"></script>
+  <script src="attk/attk.js"></script>
+  <script src="shared/ai-assistant.js"></script>
+  <script src="shared/app.js"></script>
+</body>
+</html>
