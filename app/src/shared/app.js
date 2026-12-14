@@ -180,6 +180,17 @@ function wireSiemGlobalSearch() {
   input.addEventListener('focus', () => {
     if (input.value.trim()) runSearch(input.value);
   });
+  document.addEventListener('keydown', (event) => {
+    if (currentMode !== 'siem') return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      input.focus();
+      input.select();
+    } else if (event.key === 'Escape') {
+      closeResults();
+      if (document.activeElement === input) input.blur();
+    }
+  });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.siem-search-bar')) closeResults();
   });

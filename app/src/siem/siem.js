@@ -2,17 +2,17 @@
 // Syscan SIEM pages
 // ---------------------------------------------------------------------------
 const SIEM_NAV = [
-  { key: 'overview', label: 'Security Overview', icon: 'overview', group: 'Operations' },
-  { key: 'logs', label: 'Threat Hunting', icon: 'logs', group: 'Operations' },
-  { key: 'alerts', label: 'Alerts', icon: 'alerts', group: 'Operations' },
-  { key: 'cases', label: 'Cases & Incidents', icon: 'cases', group: 'Operations' },
+  { key: 'overview', label: 'Threat Center', icon: 'overview', group: 'Investigate' },
+  { key: 'alerts', label: 'Detection Queue', icon: 'alerts', group: 'Investigate' },
+  { key: 'cases', label: 'Cases & Incidents', icon: 'cases', group: 'Investigate' },
+  { key: 'logs', label: 'Search & Hunt', icon: 'logs', group: 'Investigate' },
   { key: 'deception', label: 'Honey Nest', icon: 'deception', group: 'Operations' },
-  { key: 'rules', label: 'Detection Rules', icon: 'rules', group: 'Operations' },
-  { key: 'mitre', label: 'MITRE ATT&CK', icon: 'mitre', group: 'Threat Intelligence' },
-  { key: 'threatintel', label: 'Public Threat Intel', icon: 'threatintel', group: 'Threat Intelligence' },
-  { key: 'analysts', label: 'Analysts', icon: 'analysts', group: 'Management' },
-  { key: 'airoadmap', label: 'AI Roadmap', icon: 'connections', group: 'Management' },
-  { key: 'connections', label: 'Integrations', icon: 'connections', group: 'Management' },
+  { key: 'rules', label: 'Detection Rules', icon: 'rules', group: 'Configure' },
+  { key: 'mitre', label: 'MITRE ATT&CK', icon: 'mitre', group: 'Intelligence' },
+  { key: 'threatintel', label: 'Public Threat Intel', icon: 'threatintel', group: 'Intelligence' },
+  { key: 'analysts', label: 'Analysts', icon: 'analysts', group: 'Configure' },
+  { key: 'airoadmap', label: 'Feature Lab', icon: 'connections', group: 'Configure' },
+  { key: 'connections', label: 'Integrations', icon: 'connections', group: 'Configure' },
 ];
 
 const SEVERITIES = ['info', 'low', 'medium', 'high', 'critical'];
@@ -262,8 +262,9 @@ function hourlyBarChart(logsByHour) {
 
 async function renderSiemOverview() {
   siemContent.innerHTML = `
-    <h1 class="page-title">Security Overview</h1>
-    <div class="page-sub">Local-first OSINT SIEM &mdash; logs flow into alerts, alerts flow into cases.</div>
+    <div class="siem-page-kicker"><span class="siem-live-dot"></span>SYSCAN SIEM <span>/</span> INVESTIGATE</div>
+    <h1 class="page-title">Threat Center</h1>
+    <div class="page-sub">One workspace for detection triage, investigation, and response recommendations. Your SIEM records stay on this device.</div>
     <div class="stat-ribbon" id="siemStats"><div class="loading"><span class="spinner"></span>Loading...</div></div>
 
     <div class="panel">
@@ -1800,14 +1801,31 @@ const SIEM_AI_IDEAS = [
 
 function renderSiemAiRoadmap() {
   siemContent.innerHTML = `
-    <h1 class="page-title">AI Roadmap</h1>
-    <div class="page-sub">50 AI-generated ideas for an AI-first, OSINT-first SIEM that runs locally and connects to the integrations you choose. These are ideas to explore, not promises of features already built.</div>
+    <div class="siem-page-kicker"><span class="siem-live-dot"></span>SYSCAN SIEM <span>/</span> CONFIGURE</div>
+    <h1 class="page-title">Feature Lab</h1>
+    <div class="page-sub">A clear split between workflows you can use in this build and ideas planned for future development.</div>
+    <div class="siem-feature-section"><div><h2>Working in this build</h2><p>Local SIEM workflows available now</p></div><span class="badge badge-ok">AVAILABLE</span></div>
+    <div class="siem-feature-grid" id="siemAvailableFeatures">
+      ${[
+        ['Threat Center', 'Review local signal flow, severity and recent investigations.', 'overview'],
+        ['Detection Queue', 'Filter, acknowledge, dismiss and promote alerts into cases.', 'alerts'],
+        ['Case workflow', 'Assign analysts, track status, add notes and export reports.', 'cases'],
+        ['Search & Hunt', 'Search locally collected events and promote evidence to alerts.', 'logs'],
+        ['OSINT feeds', 'Review The Hacker News, CISA KEV and geopolitical headlines.', 'threatintel'],
+        ['Honey Nest', 'Manage canary tokens and review locally recorded triggers.', 'deception'],
+        ['Detection rules', 'Create and manage local rules that process incoming events.', 'rules'],
+        ['MITRE coverage', 'Review tactic coverage from your current alerts and cases.', 'mitre'],
+        ['Integrations', 'Configure connectors and encrypted local credentials.', 'connections'],
+      ].map(([name, description, page]) => `<button class="siem-feature-card" data-feature-page="${page}"><span class="feature-state"><i></i>AVAILABLE NOW</span><strong>${escapeHtml(name)}</strong><span>${escapeHtml(description)}</span><em>Open workflow &rarr;</em></button>`).join('')}
+    </div>
     <div class="panel">
-      <div class="panel-header"><div class="panel-title">50 SIEM Feature Ideas</div><span class="badge badge-neutral">AI-generated</span></div>
+      <div class="panel-header"><div class="panel-title">Planned capabilities</div><span class="badge badge-neutral">50 IDEAS</span></div>
+      <p class="siem-roadmap-note">These concepts are not implemented yet. Their inclusion here does not imply that the app currently supports them.</p>
       <input class="field-input" id="aiRoadmapSearch" placeholder="Search ideas..." aria-label="Search AI roadmap ideas" />
       <div class="coming-soon-grid" id="aiRoadmapIdeas" style="margin-top:14px">
         ${SIEM_AI_IDEAS.map(([name, description], i) => `
           <div class="coming-soon-card" data-idea-search="${escapeHtml(`${name} ${description}`.toLowerCase())}">
+            <span class="feature-state planned"><i></i>PLANNED</span>
             <div class="cs-name">${String(i + 1).padStart(2, '0')}. ${escapeHtml(name)}</div>
             <div class="cs-desc">${escapeHtml(description)}</div>
           </div>`).join('')}
@@ -1816,6 +1834,7 @@ function renderSiemAiRoadmap() {
     </div>
   `;
   const search = document.getElementById('aiRoadmapSearch');
+  document.querySelectorAll('[data-feature-page]').forEach((button) => button.addEventListener('click', () => window.navigateTo(button.dataset.featurePage)));
   search.addEventListener('input', () => {
     const query = search.value.trim().toLowerCase();
     const cards = [...document.querySelectorAll('#aiRoadmapIdeas .coming-soon-card')];
@@ -1843,7 +1862,7 @@ async function renderSiemConnections() {
     <div class="conn-section-title">AI Assistant</div>
     <div class="panel" id="aiConfigPanel">
       <div class="panel-header"><div class="panel-title">Syscan AI Assistant (bring your own key)</div></div>
-      <div class="status-msg">Syscan AI is shared across Syscan CLI, SIEM and ATTK. When <b>Include current page context</b> is enabled in the assistant, visible text from the active app page is sent with your message to this provider. Your key is encrypted at rest and sent directly to the provider you choose.</div>
+      <div class="status-msg">Syscan AI is shared across Syscan CLI, SIEM and ATTK. The assistant sends the active app and page names as context; it does not automatically read or send page contents. Your key is encrypted at rest and sent directly to the provider you choose.</div>
       <div class="field-grid cols-2">
         <label class="field-label">Provider<select class="field-select" id="aiProvider">
           <option value="claude">Claude (Anthropic)</option>
