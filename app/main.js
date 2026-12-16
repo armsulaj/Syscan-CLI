@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -233,7 +233,7 @@ const diagHandlers = {
 
   schedtasks: async () => {
     const res = await runPSJson(
-      "Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\\Microsoft*' } | Select-Object TaskName,TaskPath,State | Sort-Object TaskPath | ConvertTo-Json -Compress",
+      "Get-ScheduledTask | Where-Object { $_.State -ne 'Disabled' -and $_.TaskPath -notlike '\\Microsoft*' } | Select-Object TaskName,TaskPath,State,@{Name='Actions';Expression={($_.Actions | ForEach-Object { \"$($_.Execute) $($_.Arguments)\" }) -join '; '}} | Sort-Object TaskPath | ConvertTo-Json -Compress",
       20000
     );
     return unwrap(res, []);
@@ -351,7 +351,7 @@ const diagHandlers = {
 
   defender: async () => {
     const res = await runPSJson(
-      "if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) { Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntispywareEnabled,QuickScanAge,FullScanAge | ConvertTo-Json -Compress } else { '{}' }",
+      "if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) { Get-MpComputerStatus | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntispywareEnabled,QuickScanAge,FullScanAge,AntivirusSignatureAge,AntispywareSignatureAge,IsTamperProtected | ConvertTo-Json -Compress } else { '{}' }",
       15000
     );
     return unwrap(res, {});
@@ -577,12 +577,17 @@ async function getLiveSnapshot() {
   ]);
   const cDrive = fsSizes.find((d) => (d.mount || '').toUpperCase().startsWith('C')) || fsSizes[0];
   const diskUsed = cDrive ? Math.round(cDrive.use) : 0;
+  const diskFreePct = cDrive ? Math.max(0, Math.min(100, Math.round(100 - cDrive.use))) : null;
   const ramUsed = Math.round(((mem.total - mem.available) / mem.total) * 100);
   const netMbps = netStats.reduce((sum, n) => sum + (n.rx_sec || 0) + (n.tx_sec || 0), 0) * 8 / (1024 * 1024);
   return {
     cpu: Math.round(load.currentLoad),
     ram: ramUsed,
     disk: diskUsed,
+    diskFreePct,
+    diskFreeGB: cDrive ? round2(Math.max(0, (cDrive.size - cDrive.used) / 1e9)) : null,
+    diskTotalGB: cDrive ? round2(cDrive.size / 1e9) : null,
+    volumes: fsSizes.map((volume) => ({ mount: volume.mount || 'Unknown drive', freePct: Math.max(0, Math.min(100, Math.round(100 - volume.use))), freeGB: round2(Math.max(0, (volume.size - volume.used) / 1e9)), totalGB: round2(volume.size / 1e9), usedPct: Math.round(volume.use || 0) })),
     network: round2(netMbps),
   };
 }
@@ -806,6 +811,183 @@ ipcMain.handle('diag:full', async () => {
   return { ok: true, data: result };
 });
 
+function readCliLocalState() {
+  const file = path.join(app.getPath('userData'), 'cli-local-state.json');
+  try { const state = JSON.parse(fs.readFileSync(file, 'utf8')); return { file, state: { ...state, alerts: Array.isArray(state.alerts) ? state.alerts : [], cases: Array.isArray(state.cases) ? state.cases : [], logs: Array.isArray(state.logs) ? state.logs : [], ruleCounters: state.ruleCounters && typeof state.ruleCounters === 'object' ? state.ruleCounters : {}, ruleCheckedAt: state.ruleCheckedAt && typeof state.ruleCheckedAt === 'object' ? state.ruleCheckedAt : {} } }; }
+  catch (_) { return { file, state: { alerts: [], cases: [], logs: [], ruleCounters: {}, ruleCheckedAt: {} } }; }
+}
+function writeCliLocalState(file, state) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(state, null, 2), 'utf8');
+}
+let cliHealthWatchBusy = false;
+async function scanCliLocalHealth() {
+  if (cliHealthWatchBusy) return { added: 0 };
+  cliHealthWatchBusy = true;
+  try {
+    const { file, state } = readCliLocalState();
+    const snapshot = await getLiveSnapshot();
+    const findings = [];
+    const deferredRuleKeys = new Set();
+    state.ruleCounters ||= {};
+    state.ruleCheckedAt ||= {};
+    const volumes = Array.isArray(snapshot.volumes) ? snapshot.volumes : [];
+    for (const volume of volumes) if (volume.freePct <= 75) {
+      const mount = String(volume.mount || 'drive').trim();
+      const isSystem = /^c:?$/i.test(mount) || mount.toLowerCase().includes('c:');
+      const safeKey = isSystem ? 'disk-space' : `disk-space-${mount.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase()}`;
+      const severity = volume.freePct <= 10 ? 'critical' : volume.freePct <= 25 ? 'high' : volume.freePct <= 40 ? 'medium' : 'low';
+      findings.push({ key: safeKey, severity, title: `${mount} has ${volume.freePct}% free (${volume.freeGB} GB)`, recommendation: `Open Hardware → Storage and review the ${mount} drive for large folders. Review items before removing or moving them; Syscan does not delete files automatically.`, evidence: { drive: mount, ...volume } });
+    }
+    state.ruleCounters.ram = snapshot.ram >= 90 ? (state.ruleCounters.ram || 0) + 1 : 0;
+    state.ruleCounters.cpu = snapshot.cpu >= 95 ? (state.ruleCounters.cpu || 0) + 1 : 0;
+    const processEvidence = snapshot.ram >= 90 || snapshot.cpu >= 95 ? await diagHandlers.topprocesses().catch(() => null) : null;
+    if (snapshot.ram >= 97 || (snapshot.ram >= 90 && state.ruleCounters.ram >= 3)) findings.push({ key: 'memory-pressure', severity: snapshot.ram >= 97 ? 'critical' : 'high', title: `Memory use has stayed high at ${snapshot.ram}%`, recommendation: 'Review Live Monitor → Top Memory and verify which applications are using memory. Save work before closing anything.', evidence: { usedPercent: snapshot.ram, sampleCount: state.ruleCounters.ram, topProcesses: processEvidence?.byMem || [] } });
+    if (snapshot.cpu >= 99 || (snapshot.cpu >= 95 && state.ruleCounters.cpu >= 3)) findings.push({ key: 'cpu-pressure', severity: snapshot.cpu >= 99 ? 'high' : 'medium', title: `CPU use has stayed high at ${snapshot.cpu}%`, recommendation: 'Review Live Monitor → Top CPU. Check the process name and publisher, then decide whether it is expected.', evidence: { usedPercent: snapshot.cpu, sampleCount: state.ruleCounters.cpu, topProcesses: processEvidence?.byCpu || [] } });
+
+    const checkDue = (name, interval) => Date.now() - (state.ruleCheckedAt[name] || 0) >= interval;
+    const markChecked = (name) => { state.ruleCheckedAt[name] = Date.now(); };
+    if (checkDue('scheduled-tasks', 5 * 60 * 1000) && diagHandlers.schedtasks) {
+      markChecked('scheduled-tasks');
+      const tasks = await diagHandlers.schedtasks().catch(() => null);
+      if (!tasks) deferredRuleKeys.add('scheduled-task-review');
+      const entries = Array.isArray(tasks) ? tasks : (tasks?.tasks || tasks?.data || []);
+      const risky = entries.filter((task) => /powershell[^\n]*(?:-enc|encodedcommand)|\b(?:wscript|cscript|mshta)\.exe|(?:\\users\\[^\\]+\\(?:appdata|downloads|temp)\\|https?:\/\/)|frombase64string|\biex\b|windowstyle\s+hidden/i.test(JSON.stringify(task)));
+      if (risky.length) findings.push({ key: 'scheduled-task-review', severity: 'medium', title: `${risky.length} scheduled task(s) use commands worth checking`, recommendation: 'Review each task action, publisher, schedule, and referenced file in System → Scheduled Background Tasks. These patterns can be used by legitimate software too; verify before disabling anything.', evidence: risky.slice(0, 12).map((task) => ({ name: task.TaskName || task.Name || 'Task', path: task.TaskPath || '', usesScriptHost: /powershell|wscript|cscript|mshta/i.test(JSON.stringify(task)), usesEncodedCommand: /-enc|encodedcommand|frombase64string/i.test(JSON.stringify(task)), usesUserWritablePath: /\\users\\[^\\]+\\(?:appdata|downloads|temp)\\/i.test(JSON.stringify(task)), containsRemoteUrl: /https?:\/\//i.test(JSON.stringify(task)) })) });
+    } else deferredRuleKeys.add('scheduled-task-review');
+    if (checkDue('startup-items', 15 * 60 * 1000) && diagHandlers.startup) {
+      markChecked('startup-items');
+      const startup = await diagHandlers.startup().catch(() => null);
+      if (!startup) deferredRuleKeys.add('startup-command-review');
+      const entries = Array.isArray(startup) ? startup : (startup?.items || startup?.data || []);
+      const unusual = entries.filter((item) => /(?:powershell[^\n]*(?:-enc|encodedcommand)|\b(?:wscript|cscript|mshta)\.exe|\\users\\[^\\]+\\(?:appdata|downloads|temp)\\|https?:\/\/)/i.test(JSON.stringify(item)));
+      if (unusual.length) findings.push({ key: 'startup-command-review', severity: 'medium', title: `${unusual.length} startup item(s) use script or user-writable paths`, recommendation: 'Review the program name, publisher, and startup command in System → Startup Programs. These patterns can be legitimate; verify before disabling an item.', evidence: unusual.slice(0, 12).map((item) => ({ name: item.Name, location: item.Location, user: item.User, usesScriptHost: /powershell|wscript|cscript|mshta/i.test(String(item.Command || '')), usesUserWritablePath: /\\users\\[^\\]+\\(?:appdata|downloads|temp)\\/i.test(String(item.Command || '')), containsRemoteUrl: /https?:\/\//i.test(String(item.Command || '')) })) });
+    } else deferredRuleKeys.add('startup-command-review');
+    if (checkDue('disk-health', 15 * 60 * 1000) && diagHandlers.diskhealth) {
+      markChecked('disk-health');
+      const disks = await diagHandlers.diskhealth().catch(() => null);
+      if (!disks) deferredRuleKeys.add('disk-health');
+      const entries = Array.isArray(disks) ? disks : [disks];
+      const unhealthy = entries.filter((disk) => disk && /warning|unhealthy|failed/i.test(`${disk.HealthStatus || ''} ${disk.OperationalStatus || ''}`));
+      if (unhealthy.length) findings.push({ key: 'disk-health', severity: unhealthy.some((disk) => /unhealthy|failed/i.test(`${disk.HealthStatus || ''} ${disk.OperationalStatus || ''}`)) ? 'critical' : 'high', title: `${unhealthy.length} physical disk(s) report a health warning`, recommendation: 'Back up important files and review Hardware → Drive Health. Storage reliability data may be unavailable on some devices; confirm with the drive manufacturer’s diagnostic utility.', evidence: unhealthy.slice(0, 10).map((disk) => ({ name: disk.FriendlyName || disk.Name, health: disk.HealthStatus, operation: disk.OperationalStatus, sizeGB: disk.SizeGB, temperatureC: disk.TemperatureC, wear: disk.Wear })) });
+    } else deferredRuleKeys.add('disk-health');
+    if (checkDue('defender', 10 * 60 * 1000) && diagHandlers.defender) {
+      markChecked('defender');
+      const defender = await diagHandlers.defender().catch(() => null);
+      if (!defender) deferredRuleKeys.add('defender-realtime');
+      if (defender?.RealTimeProtectionEnabled === false && defender?.AntivirusEnabled !== false) findings.push({ key: 'defender-realtime', severity: 'high', title: 'Microsoft Defender real-time protection is off', recommendation: 'Open Security → Windows Defender and confirm protection status. If another antivirus is installed, verify that it is active before changing Defender settings.', evidence: { antivirusEnabled: defender.AntivirusEnabled, realTimeProtectionEnabled: defender.RealTimeProtectionEnabled, serviceEnabled: defender.AMServiceEnabled } });
+      if (Number(defender?.QuickScanAge) >= 14 && Number(defender.QuickScanAge) < 65535) findings.push({ key: 'defender-scan-age', severity: Number(defender.QuickScanAge) >= 30 ? 'medium' : 'low', title: `The last Defender quick scan was ${defender.QuickScanAge} days ago`, recommendation: 'Review Windows Security and consider running a scan at a convenient time. Syscan does not start scans automatically.', evidence: { quickScanAgeDays: defender.QuickScanAge, fullScanAgeDays: defender.FullScanAge } });
+      const signatureAge = Math.max(Number(defender?.AntivirusSignatureAge) || 0, Number(defender?.AntispywareSignatureAge) || 0);
+      if (signatureAge >= 7 && signatureAge < 65535) findings.push({ key: 'defender-signature-age', severity: signatureAge >= 14 ? 'high' : 'medium', title: `Defender security definitions are ${signatureAge} days old`, recommendation: 'Check Windows Security and confirm the device can receive protection updates. Syscan does not download or install updates.', evidence: { antivirusSignatureAgeDays: defender.AntivirusSignatureAge, antispywareSignatureAgeDays: defender.AntispywareSignatureAge } });
+      if (defender?.IsTamperProtected === false) findings.push({ key: 'defender-tamper-protection', severity: 'medium', title: 'Defender tamper protection is off', recommendation: 'Review Windows Security or your organization’s endpoint policy before changing this setting.', evidence: { tamperProtection: defender.IsTamperProtected } });
+    } else deferredRuleKeys.add('defender-realtime');
+    if (checkDue('firewall', 10 * 60 * 1000) && diagHandlers.firewall) {
+      markChecked('firewall');
+      const firewall = await diagHandlers.firewall().catch(() => null);
+      if (!firewall) { deferredRuleKeys.add('firewall-disabled'); deferredRuleKeys.add('firewall-profile-disabled'); }
+      const profiles = Array.isArray(firewall) ? firewall : [firewall];
+      const disabled = profiles.filter((profile) => profile?.Enabled === false || String(profile?.Enabled).toLowerCase() === 'false');
+      if (disabled.length === profiles.length && profiles.length) findings.push({ key: 'firewall-disabled', severity: 'high', title: 'Windows Firewall is disabled for every profile', recommendation: 'Open Security → Firewall and check whether this is expected for your network. Enable appropriate profiles only after reviewing organization policy.', evidence: profiles.map((profile) => ({ profile: profile.Name, enabled: profile.Enabled, inbound: profile.DefaultInboundAction })) });
+      else if (disabled.length) findings.push({ key: 'firewall-profile-disabled', severity: 'medium', title: `Windows Firewall is disabled for ${disabled.map((profile) => profile.Name || 'a profile').join(', ')}`, recommendation: 'Review Security → Firewall. A disabled profile may be intentional, but verify it against your network policy.', evidence: profiles.map((profile) => ({ profile: profile.Name, enabled: profile.Enabled, inbound: profile.DefaultInboundAction })) });
+    } else { deferredRuleKeys.add('firewall-disabled'); deferredRuleKeys.add('firewall-profile-disabled'); }
+    if (checkDue('temperature', 5 * 60 * 1000) && diagHandlers.temperature) {
+      markChecked('temperature');
+      const temperature = await diagHandlers.temperature().catch(() => null);
+      if (!temperature || !Number.isFinite(Number(temperature.main)) || Number(temperature.main) < 0) deferredRuleKeys.add('cpu-temperature');
+      else if (Number(temperature.main) >= 85) findings.push({ key: 'cpu-temperature', severity: Number(temperature.main) >= 95 ? 'critical' : 'high', title: `Processor temperature is ${Math.round(Number(temperature.main))}°C`, recommendation: 'Check airflow, vents, and fan operation. Save work and reduce heavy workloads while the device cools; temperature sensors may be unavailable or inaccurate on some systems.' });
+    } else deferredRuleKeys.add('cpu-temperature');
+    if (checkDue('battery', 5 * 60 * 1000) && diagHandlers.battery) {
+      markChecked('battery');
+      const battery = await diagHandlers.battery().catch(() => null);
+      if (!battery) deferredRuleKeys.add('battery-low');
+      else if (battery.hasBattery && !battery.acConnected && Number(battery.percent) <= 10) findings.push({ key: 'battery-low', severity: 'medium', title: `Battery is low at ${Math.round(Number(battery.percent))}%`, recommendation: 'Connect power or save your work soon. Syscan does not change power settings.' });
+    } else deferredRuleKeys.add('battery-low');
+    if (checkDue('pending-reboot', 30 * 60 * 1000) && diagHandlers.pendingreboot) {
+      markChecked('pending-reboot');
+      const reboot = await diagHandlers.pendingreboot().catch(() => null);
+      if (!reboot) deferredRuleKeys.add('pending-reboot');
+      else if (reboot.PendingReboot) findings.push({ key: 'pending-reboot', severity: 'low', title: 'Windows reports that a restart is pending', recommendation: `Save your work and plan a restart when convenient. ${Array.isArray(reboot.Reasons) ? reboot.Reasons.join(', ') : ''}` });
+    } else deferredRuleKeys.add('pending-reboot');
+    if (checkDue('updates', 6 * 60 * 60 * 1000) && diagHandlers.updates) {
+      markChecked('updates');
+      const updates = await diagHandlers.updates().catch(() => null);
+      if (!updates) deferredRuleKeys.add('windows-updates');
+      else if (Array.isArray(updates.pending) && updates.pending.length) findings.push({ key: 'windows-updates', severity: 'low', title: `${updates.pending.length} Windows update(s) are available`, recommendation: 'Review Windows Update and schedule installation at a convenient time. Syscan does not install updates automatically.' });
+    } else deferredRuleKeys.add('windows-updates');
+    if (checkDue('critical-events', 10 * 60 * 1000) && diagHandlers.criticalevents) {
+      markChecked('critical-events');
+      const events = await diagHandlers.criticalevents().catch(() => null);
+      if (!events) deferredRuleKeys.add('critical-system-errors');
+      const items = Array.isArray(events) ? events : [];
+      const since = Date.now() - 24 * 60 * 60 * 1000;
+      const recent = items.filter((item) => { const at = Date.parse(item.Time || item.time || ''); return Number.isFinite(at) && at >= since; });
+      const storageFailures = recent.filter((item) => /disk|ntfs|storahci|stornvme|volmgr|iaStor/i.test(`${item.Source || ''} ${item.Message || ''}`));
+      if (storageFailures.length >= 3) findings.push({ key: 'storage-event-errors', severity: storageFailures.length >= 8 ? 'high' : 'medium', title: `${storageFailures.length} storage-related errors appeared in the last 24 hours`, recommendation: 'Back up important files, then review System → Event Logs and Hardware → Drive Health for recurring disk or file-system errors.', evidence: storageFailures.slice(0, 12).map((item) => ({ time: item.Time, source: item.Source, eventId: item.Id, level: item.LevelDisplayName, log: item.LogName })) });
+      if (recent.length >= 10) findings.push({ key: 'system-error-volume', severity: recent.length >= 25 ? 'high' : 'medium', title: `${recent.length} critical or error events were recorded in the last 24 hours`, recommendation: 'Review System → Quick Event Viewer (Critical/Error) and check whether the events repeat or affect normal use.', evidence: recent.slice(0, 15).map((item) => ({ time: item.Time, source: item.Source, eventId: item.Id, level: item.LevelDisplayName, log: item.LogName })) });
+    } else { deferredRuleKeys.add('critical-system-errors'); deferredRuleKeys.add('storage-event-errors'); deferredRuleKeys.add('system-error-volume'); }
+    const now = Date.now(); let added = 0;
+    for (const finding of findings) {
+      let alert = state.alerts.find((item) => item.key === finding.key && (item.status !== 'resolved' || item.resolvedByCondition));
+      if (alert) { alert = { ...alert, ...finding, status: alert.resolvedByCondition ? 'new' : alert.status, resolvedByCondition: false, lastSeenAt: now }; Object.assign(state.alerts[state.alerts.findIndex((item) => item.id === alert.id)], alert); }
+      else {
+        alert = { id: `cli-${finding.key}-${now}`, ...finding, status: 'new', createdAt: now, lastSeenAt: now, tags: ['local-health'] };
+        state.alerts.unshift(alert); added++;
+        state.logs.unshift({ id: `alert-${alert.id}`, at: now, source: 'local-health-alert', message: `${finding.severity.toUpperCase()} · ${finding.title}`, raw: finding });
+        if (Notification.isSupported()) new Notification({ title: 'Syscan CLI · Local system alert', body: `${finding.title}. ${finding.recommendation}` }).show();
+      }
+    }
+    for (const alert of state.alerts) if (alert.status !== 'resolved' && !deferredRuleKeys.has(alert.key) && !findings.some((finding) => finding.key === alert.key)) { alert.status = 'resolved'; alert.resolvedByCondition = true; alert.updatedAt = now; state.logs.unshift({ id: `recovered-${alert.id}-${now}`, at: now, source: 'local-health-alert', message: `Resolved · ${alert.title}`, raw: { alertId: alert.id, key: alert.key } }); }
+    state.logs.unshift({ id: `health-${now}`, at: now, source: 'local-health-watch', message: `CPU ${snapshot.cpu}% · RAM ${snapshot.ram}% · Disk ${snapshot.disk}% (${snapshot.diskFreePct ?? 'unknown'}% free)`, raw: snapshot });
+    state.logs = state.logs.slice(0, 2000); state.alerts = state.alerts.slice(0, 500); state.cases = (state.cases || []).slice(0, 500);
+    writeCliLocalState(file, state);
+    return { added, snapshot, alerts: state.alerts.filter((alert) => alert.status !== 'resolved') };
+  } finally { cliHealthWatchBusy = false; }
+}
+
+ipcMain.handle('cli:health:scan', scanCliLocalHealth);
+ipcMain.handle('cli:alerts:list', () => readCliLocalState().state.alerts || []);
+ipcMain.handle('cli:alerts:details', (_event, id) => {
+  const { state } = readCliLocalState();
+  const alert = (state.alerts || []).find((item) => item.id === id);
+  if (!alert) throw new Error('Local alert not found.');
+  const start = (alert.createdAt || Date.now()) - 5 * 60 * 1000;
+  const end = Math.max(alert.lastSeenAt || alert.createdAt || Date.now(), alert.updatedAt || 0) + 5 * 60 * 1000;
+  const logs = (state.logs || []).filter((item) => {
+    if (item.raw?.alertId === id || item.raw?.key === alert.key) return true;
+    const at = Number(item.at || item.createdAt || 0);
+    return item.source === 'local-health-watch' && at >= start && at <= end;
+  }).slice(0, 120);
+  const relatedCases = (state.cases || []).filter((item) => item.alertId === id);
+  return { alert, logs, relatedCases };
+});
+ipcMain.handle('cli:alerts:update', (_event, id, patch) => {
+  const { file, state } = readCliLocalState(); const index = (state.alerts || []).findIndex((item) => item.id === id);
+  if (index < 0) throw new Error('Local alert not found.');
+  const previous = state.alerts[index]; const now = Date.now();
+  const tags = Array.isArray(patch.tags) ? [...new Set(patch.tags.map((tag) => String(tag).trim().replace(/^#/, '').slice(0, 40)).filter(Boolean))].slice(0, 20) : previous.tags || [];
+  state.alerts[index] = { ...previous, status: ['new','acknowledged','resolved'].includes(patch.status) ? patch.status : previous.status, resolvedByCondition: false, comment: String(patch.comment ?? previous.comment ?? '').slice(0, 4000), tags, updatedAt: now };
+  const stateChanged = previous.status !== state.alerts[index].status;
+  const notesChanged = previous.comment !== state.alerts[index].comment || JSON.stringify(previous.tags || []) !== JSON.stringify(state.alerts[index].tags || []);
+  if (stateChanged || notesChanged) state.logs.unshift({ id: `alert-update-${id}-${now}`, at: now, source: 'local-alert-update', message: stateChanged ? `Alert marked ${state.alerts[index].status}: ${previous.title}` : `Investigation notes or tags updated: ${previous.title}`, raw: { alertId: id, status: state.alerts[index].status, notesChanged } });
+  state.logs = state.logs.slice(0, 2000);
+  writeCliLocalState(file, state); return state.alerts[index];
+});
+ipcMain.handle('cli:cases:list', () => readCliLocalState().state.cases || []);
+ipcMain.handle('cli:cases:create', (_event, alertId) => {
+  const { file, state } = readCliLocalState(); const alert = (state.alerts || []).find((item) => item.id === alertId);
+  if (!alert) throw new Error('Local alert not found.');
+  const existing = (state.cases || []).find((item) => item.alertId === alertId && item.status !== 'resolved'); if (existing) return existing;
+  const record = { id: `local-case-${Date.now()}`, alertId, title: alert.title, severity: alert.severity, status: 'new', classification: 'System health', assignee: '', comment: alert.recommendation, createdAt: Date.now(), updatedAt: Date.now(), timeline: [] };
+  state.cases = [record, ...(state.cases || [])]; writeCliLocalState(file, state); return record;
+});
+ipcMain.handle('cli:cases:update', (_event, id, patch) => {
+  const { file, state } = readCliLocalState(); const index = (state.cases || []).findIndex((item) => item.id === id);
+  if (index < 0) throw new Error('Local case not found.');
+  state.cases[index] = { ...state.cases[index], status: ['new','in-progress','resolved'].includes(patch.status) ? patch.status : state.cases[index].status, assignee: String(patch.assignee ?? state.cases[index].assignee).slice(0, 120), comment: String(patch.comment ?? state.cases[index].comment).slice(0, 4000), updatedAt: Date.now() };
+  writeCliLocalState(file, state); return state.cases[index];
+});
+ipcMain.handle('cli:logs:list', () => readCliLocalState().state.logs || []);
+
 ipcMain.on('live:start', (event) => startLiveMonitor(event.sender));
 ipcMain.on('live:stop', () => stopLiveMonitor());
 
@@ -844,6 +1026,8 @@ if (process.platform === 'win32') {
 app.whenReady().then(async () => {
   await migrateLegacyReports();
   registerSiemIpc({ exportReport });
+  scanCliLocalHealth().catch(() => {});
+  setInterval(() => scanCliLocalHealth().catch(() => {}), 60 * 1000);
   createWindow();
 });
 

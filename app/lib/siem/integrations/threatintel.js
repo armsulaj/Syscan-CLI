@@ -34,13 +34,15 @@ function httpGetJson(url, extraHeaders = {}, redirectsLeft = 5) {
   });
 }
 
-function httpGetText(url, redirectsLeft = 5) {
+function httpGetText(url, redirectsLeft = 5, allowedRedirectHosts = null) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = https.request({ hostname: u.hostname, path: u.pathname + u.search, method: 'GET', headers: { 'User-Agent': 'Syscan-SIEM/2.1.0', Accept: 'application/rss+xml, application/xml, text/xml' }, timeout: 15000 }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
         res.resume();
-        resolve(httpGetText(new URL(res.headers.location, u).toString(), redirectsLeft - 1));
+        const next = new URL(res.headers.location, u);
+        if (allowedRedirectHosts && (next.protocol !== 'https:' || !allowedRedirectHosts.includes(next.hostname))) return reject(new Error('The article redirected outside the allowed Public Threat Intel hosts.'));
+        resolve(httpGetText(next.toString(), redirectsLeft - 1, allowedRedirectHosts));
         return;
       }
       let data = '';
@@ -70,6 +72,16 @@ async function theHackerNews(limit = 30) {
     url: xmlValue(m[1], 'link'),
     createdAt: xmlValue(m[1], 'pubDate'),
   })).filter((item) => item.title && item.url);
+}
+
+async function fetchArticleText(url) {
+  const parsed = new URL(String(url || ''));
+  if (parsed.protocol !== 'https:' || !['thehackernews.com', 'www.thehackernews.com', 'nvd.nist.gov', 'www.cisa.gov', 'cisa.gov'].includes(parsed.hostname)) throw new Error('Only HTTPS articles from The Hacker News, NVD, or CISA can be imported from Public Threat Intel.');
+  const allowedHosts = ['thehackernews.com', 'www.thehackernews.com', 'nvd.nist.gov', 'www.cisa.gov', 'cisa.gov'];
+  const html = await httpGetText(parsed.toString(), 5, allowedHosts);
+  const text = html.replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<\/(p|div|h[1-6]|li|article|section|br)[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/\s+/g, ' ').trim();
+  if (!text) throw new Error('The article did not contain extractable text.');
+  return text.slice(0, 50000);
 }
 
 // CISA Known Exploited Vulnerabilities catalog (published JSON feed, free & keyless)
@@ -106,4 +118,37 @@ async function gdeltGeopolitics(limit = 20) {
   }));
 }
 
-module.exports = { theHackerNews, cisaKev, gdeltGeopolitics };
+async function nvdSearch(query, limit = 20) {
+  const value = String(query || '').trim();
+  if (!value) throw new Error('Enter a CVE ID, product, or vulnerability keyword.');
+  const params = new URLSearchParams({ resultsPerPage: String(Math.max(1, Math.min(50, Number(limit) || 20))) });
+  if (/^CVE-\d{4}-\d+$/i.test(value)) params.set('cveId', value.toUpperCase());
+  else params.set('keywordSearch', value.slice(0, 200));
+  const result = await httpGetJson(`https://services.nvd.nist.gov/rest/json/cves/2.0?${params.toString()}`);
+  return (result.vulnerabilities || []).map(({ cve }) => {
+    const metrics = cve.metrics || {};
+    const metric = metrics.cvssMetricV40?.[0] || metrics.cvssMetricV31?.[0] || metrics.cvssMetricV30?.[0] || metrics.cvssMetricV2?.[0];
+    return {
+      cveID: cve.id,
+      title: `${cve.id}${metric?.cvssData?.baseSeverity ? ` · ${metric.cvssData.baseSeverity}` : ''}`,
+      description: cve.descriptions?.find((item) => item.lang === 'en')?.value || '',
+      published: cve.published,
+      lastModified: cve.lastModified,
+      score: metric?.cvssData?.baseScore ?? null,
+      severity: metric?.cvssData?.baseSeverity || metric?.baseSeverity || 'Not scored',
+      url: `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(cve.id)}`,
+      references: (cve.references || []).slice(0, 8).map((item) => item.url),
+    };
+  });
+}
+
+async function epssLookup(cveId) {
+  const value = String(cveId || '').trim().toUpperCase();
+  if (!/^CVE-\d{4}-\d+$/.test(value)) throw new Error('Enter a valid CVE ID (for example, CVE-2024-3094).');
+  const result = await httpGetJson(`https://api.first.org/data/v1/epss?cve=${encodeURIComponent(value)}`);
+  const item = result.data?.[0];
+  if (!item) return { cve: value, note: 'No EPSS score is available for this CVE.' };
+  return { cve: item.cve, epss: Number(item.epss), percentile: Number(item.percentile), scoreDate: item.date, source: 'FIRST EPSS', sourceUrl: 'https://www.first.org/epss/' };
+}
+
+module.exports = { theHackerNews, cisaKev, gdeltGeopolitics, nvdSearch, epssLookup, fetchArticleText };

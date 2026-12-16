@@ -28,14 +28,28 @@
         <span>Collapse</span>
       </button>
       <div class="sidebar-footer">
+        <button id="appearanceToggleBtn" class="appearance-toggle" title="Switch to Light mode" aria-label="Appearance: Dark high contrast"><span class="appearance-toggle-icon" aria-hidden="true">☾</span><span id="appearanceToggleLabel">Dark · High Contrast</span><span class="appearance-toggle-track" aria-hidden="true"><i></i></span></button>
         <div id="adminBadge" class="badge badge-neutral">Checking...</div>
       </div>
     </aside>
     <div class="main-col">
-      <div id="siemSearchBar" class="siem-search-bar">
-        <input class="field-input" id="siemSearchInput" placeholder="Search logs, alerts &amp; cases...  (Ctrl+K)" />
-        <div id="siemSearchResults" class="siem-search-results"></div>
-      </div>
+      <header id="workspaceHeader" class="workspace-header">
+        <div class="workspace-location">
+          <span class="workspace-mark" id="workspaceMark" aria-hidden="true">✦</span>
+          <div class="workspace-crumbs"><span id="workspaceAppName">Syscan CLI</span><span class="workspace-separator">/</span><strong id="workspacePageName">Dashboard</strong></div>
+        </div>
+        <div class="workspace-header-actions">
+          <div id="siemSearchBar" class="siem-search-bar">
+            <input class="field-input" id="siemSearchInput" placeholder="Search logs, alerts &amp; cases...  (Ctrl+K)" />
+            <div id="siemWorkspaceControls" class="siem-workspace-controls">
+              <label for="siemTimeRange">Time</label><select id="siemTimeRange" aria-label="SIEM dashboard time range"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option><option value="720">30 days</option></select>
+              <label for="siemDensity">Rows</label><select id="siemDensity" aria-label="Table row density"><option value="compact">Compact</option><option value="comfortable">Comfortable</option></select>
+            </div>
+            <div id="siemSearchResults" class="siem-search-results"></div>
+          </div>
+          <button id="workspaceAiButton" class="workspace-ai-button" title="Open Syscan AI assistant"><img src="../assets/Syscan-AI.png" alt="" /><span>Ask AI</span></button>
+        </div>
+      </header>
       <main id="content"></main>
     </div>
   </div>
@@ -59,10 +73,6 @@
     <webview id="articleWebview" class="article-webview"></webview>
   </div>
 
-  <button id="aiNovaBtn" aria-label="Open Syscan AI Assistant">
-    <img class="ai-agent-logo" src="../assets/Syscan-AI.png" alt="" />
-  </button>
-
   <div id="aiNovaPanel" class="ai-nova-panel">
     <div class="ai-nova-header">
       <img class="ai-nova-logo" src="../assets/Syscan-AI.png" alt="" />
@@ -70,7 +80,7 @@
       <button id="aiNovaNewChatBtn" class="ai-nova-new-chat" title="Start a new chat">New chat</button>
       <button id="aiNovaCloseBtn" class="ai-nova-close" aria-label="Close">&times;</button>
     </div>
-    <div class="ai-nova-context-note"><span class="ai-context-pulse"></span>App and page context <span>·</span> Page data stays private</div>
+    <div id="aiNovaContextNote" class="ai-nova-context-note"><span class="ai-context-pulse"></span>Current page context <span>·</span> sent to configured AI when you send</div>
     <div id="aiNovaMessages" class="ai-nova-messages"></div>
     <div id="aiNovaAttachments" class="ai-nova-attachments"></div>
     <div class="ai-nova-inputrow">
@@ -88,7 +98,7 @@
       <h2 id="aiConfirmTitle">Send these files?</h2>
       <p id="aiConfirmDestination"></p>
       <ul id="aiConfirmFileList"></ul>
-      <p class="ai-confirm-note">Only the files listed above and your message will be sent. Page contents are not included.</p>
+      <p id="aiConfirmNote" class="ai-confirm-note">Your message, listed files, and visible page context may be sent after you confirm.</p>
       <div class="ai-confirm-actions">
         <button id="aiConfirmCancelBtn" class="btn">Cancel</button>
         <button id="aiConfirmSendBtn" class="btn primary">Send to provider</button>
@@ -98,6 +108,7 @@
 
   <script src="shared/shared.js"></script>
   <script src="shared/galaxy-bg.js"></script>
+  <script src="shared/csv-parser.js"></script>
   <script src="cli/renderer.js"></script>
   <script src="siem/siem.js"></script>
   <script src="attk/attk.js"></script>

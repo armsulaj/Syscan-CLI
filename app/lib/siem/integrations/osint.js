@@ -122,14 +122,6 @@ async function urlscanSubmit(apiKey, url) {
   return { message: result.message, resultUrl: result.result, apiUrl: result.api };
 }
 
-// --- APIVoid (IP/domain reputation; free trial API key) ------------------
-async function apivoidIpReputation(apiKey, ip) {
-  if (!apiKey) throw new Error('APIVoid (URLVoid successor) requires an API key (free trial credits at apivoid.com).');
-  const result = await httpRequest(`https://endpoint.apivoid.com/iprep/v1/pay-as-you-go/?key=${encodeURIComponent(apiKey)}&ip=${encodeURIComponent(ip)}`);
-  const d = result.data || {};
-  return { blacklists: d.blacklists, information: d.information, risk_score: d.risk_score };
-}
-
 // --- HaveIBeenPwned -------------------------------------------------------
 // Breach search needs a paid key (HIBP removed the free tier in 2024).
 // Pwned Passwords is still fully free & keyless (k-anonymity: only a 5-char
@@ -175,37 +167,12 @@ async function whoisLookup(domain) {
   };
 }
 
-// --- QR tools (goqr.me, free & keyless) -----------------------------------
-function qrGenerateUrl(data, size = 300) {
-  return `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&data=${encodeURIComponent(data)}`;
-}
-
-async function qrDecode(imageUrl) {
-  const result = await httpRequest(`https://api.qrserver.com/v1/read-qr-code/?fileurl=${encodeURIComponent(imageUrl)}`);
-  const first = Array.isArray(result) ? result[0] : null;
-  const symbol = first && first.symbol && first.symbol[0];
-  if (!symbol || symbol.error) throw new Error((symbol && symbol.error) || 'Could not decode a QR code from that image URL.');
-  return { data: symbol.data };
-}
-
-// --- CyberCheck360 URL sandbox (free plan, API key) -----------------------
-async function cyberCheck360(apiKey, url) {
-  if (!apiKey) throw new Error('CyberCheck360 requires a free-plan API key (cybercheck360.com).');
-  return httpRequest(`https://api.cybercheck360.com/v1/search/url?url=${encodeURIComponent(url)}`, {
-    headers: { 'X-API-KEY': apiKey },
-  });
-}
-
 module.exports = {
   virusTotal,
   abuseIpDb,
   urlscanSearch,
   urlscanSubmit,
-  apivoidIpReputation,
   hibpBreachedAccount,
   hibpPwnedPassword,
   whoisLookup,
-  qrGenerateUrl,
-  qrDecode,
-  cyberCheck360,
 };

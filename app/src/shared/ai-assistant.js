@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
-// Shared Syscan AI agent. Each Syscan app keeps a separate conversation and
-// passes only the active app and page names as context.
+// Shared Syscan AI agent. Each Syscan app keeps a separate conversation.
+// SIEM sends bounded evidence for the open alert/case with the analyst's question.
 // ---------------------------------------------------------------------------
 const aiHistories = { cli: [], siem: [], attk: [] };
 let aiSending = false;
@@ -22,6 +22,10 @@ function refreshAiAssistantContext() {
   const label = AI_APP_LABELS[app];
   const context = document.getElementById('aiNovaAppContext');
   if (context) context.textContent = `${label} · ${aiCurrentPageLabel()}`;
+  const contextNote = document.getElementById('aiNovaContextNote');
+  if (contextNote) {
+    contextNote.innerHTML = '<span class="ai-context-pulse"></span>Current page context <span>·</span> sent to configured AI when you send';
+  }
   const input = document.getElementById('aiNovaInput');
   if (input) input.placeholder = `Ask Syscan AI about ${label}...`;
   aiRenderMessages();
@@ -60,11 +64,13 @@ function aiConfirmFiles(config) {
     const modal = document.getElementById('aiAttachmentConfirm');
     const list = document.getElementById('aiConfirmFileList');
     const destination = document.getElementById('aiConfirmDestination');
+    const note = document.getElementById('aiConfirmNote');
     const cancel = document.getElementById('aiConfirmCancelBtn');
     const confirm = document.getElementById('aiConfirmSendBtn');
     const provider = config.provider === 'openai-compatible' ? 'OpenAI-compatible' : 'Anthropic Claude';
     const target = config.baseUrl || provider;
     destination.textContent = `Destination: ${provider}${config.model ? ` · ${config.model}` : ''} · ${target}`;
+    if (note) note.textContent = 'The listed files, your message, and visible current page context will be sent to this provider. Check the page for sensitive data before sending.';
     list.innerHTML = aiAttachments.map((f) => `<li>${escapeHtml(f.name)} · ${f.text.length.toLocaleString()} characters</li>`).join('');
     modal.hidden = false;
     const finish = (approved) => {
@@ -112,9 +118,18 @@ async function aiSend() {
   el.scrollTop = el.scrollHeight;
 
   try {
+    if (app === 'siem' && window.syscanInvestigationContextPending) {
+      await Promise.resolve(window.syscanInvestigationContextPending).catch(() => {});
+    }
     const context = {
       app,
       page: aiCurrentPageLabel(),
+      pageContext: aiVisiblePageContext(),
+      savedContext: app === 'attk' ? (() => { try { return JSON.parse(localStorage.getItem('syscan.attkWorkspace') || '{}').savedContext || ''; } catch (_) { return ''; } })() : '',
+      skills: app === 'attk' ? (() => { try { return JSON.parse(localStorage.getItem('syscan.attkWorkspace') || '{}').enabledSkills || []; } catch (_) { return []; } })() : [],
+      investigation: app === 'siem' && window.syscanInvestigationContext
+        ? JSON.stringify(window.syscanInvestigationContext).slice(0, 10000)
+        : '',
     };
     const outboundHistory = history.map((m) => ({ ...m }));
     if (attachments.length) {
@@ -131,8 +146,21 @@ async function aiSend() {
   }
 }
 
+function aiVisiblePageContext() {
+  const root = document.querySelector('#content') || document.querySelector('main') || document.body;
+  let text = root.innerText || '';
+  root.querySelectorAll('input,textarea,select').forEach((node) => {
+    if (!node.getClientRects().length || node.type === 'password' || node.type === 'file') return;
+    const descriptor = `${node.name || ''} ${node.id || ''} ${node.placeholder || ''} ${node.getAttribute('aria-label') || ''}`;
+    if (/password|secret|token|api.?key|credential/i.test(descriptor)) return;
+    const value = node.tagName === 'SELECT' ? node.selectedOptions?.[0]?.textContent : node.value;
+    if (value) text += `\n${descriptor.trim()}: ${value}`;
+  });
+  return String(text).replace(/\n{3,}/g, '\n\n').trim().slice(0, 24000);
+}
+
 function initAiAssistant() {
-  const btn = document.getElementById('aiNovaBtn');
+  const btn = document.getElementById('workspaceAiButton');
   const panel = document.getElementById('aiNovaPanel');
   const closeBtn = document.getElementById('aiNovaCloseBtn');
   const sendBtn = document.getElementById('aiNovaSendBtn');
@@ -142,14 +170,23 @@ function initAiAssistant() {
   const newChatBtn = document.getElementById('aiNovaNewChatBtn');
   if (!btn || !panel) return;
 
+  const positionPanel = () => {
+    const rect = btn.getBoundingClientRect(); const width = Math.min(430, window.innerWidth - 24); const height = Math.min(660, window.innerHeight - 100);
+    const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.right - width));
+    const top = Math.max(12, Math.min(window.innerHeight - height - 12, rect.bottom + 10));
+    panel.style.left = `${left}px`; panel.style.top = `${top}px`; panel.style.right = 'auto'; panel.style.bottom = 'auto';
+  };
   btn.addEventListener('click', () => {
     panel.classList.toggle('open');
     if (panel.classList.contains('open')) {
+      positionPanel();
       refreshAiAssistantContext();
       aiRenderMessages();
       input.focus();
     }
   });
+  window.addEventListener('resize', () => { if (panel.classList.contains('open')) positionPanel(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') panel.classList.remove('open'); });
   closeBtn.addEventListener('click', () => panel.classList.remove('open'));
   attachBtn.addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', async () => {

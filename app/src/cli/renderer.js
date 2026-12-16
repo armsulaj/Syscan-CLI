@@ -11,7 +11,7 @@ const CATALOG = {
       { key: 'ram', label: 'RAM' },
       { key: 'gpu', label: 'GPU' },
       { key: 'storage', label: 'Storage & Disk Health' },
-      { key: 'diskhealth', label: 'Disk S.M.A.R.T. Health' },
+      { key: 'diskhealth', label: 'Drive Health' },
       { key: 'drivers', label: 'Drivers' },
       { key: 'battery', label: 'Battery' },
       { key: 'temperature', label: 'Temperature' },
@@ -24,7 +24,7 @@ const CATALOG = {
       { key: 'processes', label: 'Running Processes' },
       { key: 'topprocesses', label: 'Top Processes' },
       { key: 'startup', label: 'Startup Programs' },
-      { key: 'schedtasks', label: 'Scheduled Tasks' },
+      { key: 'schedtasks', label: 'Scheduled Background Tasks' },
       { key: 'services', label: 'Services' },
       { key: 'programs', label: 'Installed Programs' },
       { key: 'updates', label: 'Windows Updates' },
@@ -62,6 +62,9 @@ const ALL_LABELS = Object.values(CATALOG)
 
 const CLI_NAV = [
   { key: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
+  { key: 'local-alerts', label: 'System Alerts', icon: 'alerts' },
+  { key: 'local-cases', label: 'Cases', icon: 'cases' },
+  { key: 'local-logs', label: 'System Logs', icon: 'logs' },
   { key: 'hardware', label: 'Hardware', icon: 'hardware' },
   { key: 'system', label: 'System', icon: 'system' },
   { key: 'network', label: 'Network', icon: 'network' },
@@ -73,9 +76,19 @@ const CLI_NAV = [
 
 let activeCategoryItem = {}; // categoryKey -> selected diag key
 const content = document.getElementById('content');
+let cliHealthRefreshTimer = null;
+let cliAlertInvestigationId = null;
+window.stopCliTransientWork = () => {
+  if (cliHealthRefreshTimer) { clearInterval(cliHealthRefreshTimer); cliHealthRefreshTimer = null; }
+  if (typeof liveProcTimer !== 'undefined' && liveProcTimer) { clearInterval(liveProcTimer); liveProcTimer = null; }
+};
 
 function renderCliPage(page) {
+  if (cliHealthRefreshTimer) { clearInterval(cliHealthRefreshTimer); cliHealthRefreshTimer = null; }
   if (page === 'dashboard') renderDashboard();
+  else if (page === 'local-alerts') renderCliLocalAlerts(cliAlertInvestigationId);
+  else if (page === 'local-cases') renderCliLocalCases();
+  else if (page === 'local-logs') renderCliLocalLogs();
   else if (page === 'live') renderLive();
   else if (page === 'reports') renderReports();
   else if (page === 'tools') renderTools();
@@ -263,6 +276,7 @@ async function renderDashboard() {
     <div class="page-sub">System health overview and full diagnostic scan.</div>
     <div id="scoreGauges" class="gauge-row"><div class="loading"><span class="spinner"></span>Calculating system score...</div></div>
     <div id="quickStats" class="stat-grid"></div>
+    <div class="siem-grid-2 cli-watch-grid"><section class="panel"><div class="panel-header"><div class="panel-title">Local system alerts</div><button class="btn sm" data-cli-nav="local-alerts">Open alerts</button></div><div id="cliHealthAlerts" class="loading"><span class="spinner"></span>Checking local health…</div></section><section class="panel"><div class="panel-header"><div class="panel-title">Local incident cases</div><button class="btn sm" data-cli-nav="local-cases">Open cases</button></div><div id="cliHealthCases" class="empty">Loading cases…</div></section></div>
     <div class="panel">
       <div class="panel-header">
         <div class="panel-title">Full Diagnostic Scan</div>
@@ -277,6 +291,9 @@ async function renderDashboard() {
   `;
 
   loadScoreAndStats();
+  content.querySelectorAll('[data-cli-nav]').forEach((button) => button.addEventListener('click', () => window.navigateTo(button.dataset.cliNav)));
+  refreshCliHealthWidgets();
+  cliHealthRefreshTimer = setInterval(refreshCliHealthWidgets, 60000);
 
   document.getElementById('runFullBtn').addEventListener('click', async (e) => {
     const btn = e.target;
@@ -299,6 +316,96 @@ async function renderDashboard() {
     btn.disabled = false;
     btn.textContent = 'Run Full Scan';
   });
+}
+
+async function refreshCliHealthWidgets() {
+  try {
+    const [scan, alerts, cases] = await Promise.all([window.api.cli.healthScan(), window.api.cli.alerts.list(), window.api.cli.cases.list()]);
+    const alertEl = document.getElementById('cliHealthAlerts'); const caseEl = document.getElementById('cliHealthCases');
+    if (alertEl) { const active = alerts.filter((item) => item.status !== 'resolved'); alertEl.className = active.length ? 'cli-health-list' : 'empty'; alertEl.innerHTML = active.length ? active.slice(0, 5).map((item) => `<article class="cli-health-alert ${escapeHtml(item.severity)}"><div><strong>${escapeHtml(item.title)}</strong><p>${escapeHtml(item.recommendation)}</p></div><span class="badge badge-${item.severity === 'critical' || item.severity === 'high' ? 'high' : 'warn'}">${escapeHtml(item.severity)}</span></article>`).join('') : 'No active local health alerts. Device checks run in the background.'; }
+    if (caseEl) { caseEl.className = cases.length ? 'cli-health-list' : 'empty'; caseEl.innerHTML = cases.length ? cases.slice(0, 5).map((item) => `<article class="cli-health-alert"><div><strong>${escapeHtml(item.title)}</strong><p>${escapeHtml(item.status)} · ${escapeHtml(item.assignee || 'Unassigned')}</p></div></article>`).join('') : 'No local cases. Create a case from any health alert.'; }
+    return scan;
+  } catch (error) { const alertEl = document.getElementById('cliHealthAlerts'); if (alertEl) { alertEl.className = 'error-box'; alertEl.textContent = error.message || String(error); } }
+}
+
+async function renderCliLocalAlerts(alertId = null) {
+  if (alertId) return renderCliAlertInvestigation(alertId);
+  content.innerHTML = `<h1 class="page-title">System Alerts</h1><div class="page-sub">Syscan checks this device while the app is open. Alerts include clear reasons and safe suggestions; Syscan does not change settings or remove files.</div><div class="toolbar"><button class="btn primary" id="scanCliHealthNow">Check this device now</button><span id="cliAlertStatus" class="status-msg">Background checks run about once a minute.</span></div><details class="panel cli-rule-summary"><summary>What Syscan checks</summary><div class="cli-rule-grid"><div><strong>Drive space</strong><span>Monitors every drive; alerts below 75% free and raises severity below 40%, 25%, and 10%.</span></div><div><strong>Memory and processor</strong><span>Checks memory and CPU every minute, with sustained-use thresholds and high-use process review.</span></div><div><strong>Drive health and heat</strong><span>Reviews reported disk health, repeated storage errors, and processor temperatures at 85°C or higher.</span></div><div><strong>Firewall and antivirus</strong><span>Checks firewall profiles, Defender real-time protection, scan age, definition age, and tamper protection.</span></div><div><strong>Startup and background tasks</strong><span>Reviews unusual script commands and user-writable file paths. These can be legitimate; verify them.</span></div><div><strong>Device upkeep</strong><span>Checks a very low unplugged battery, pending restart, waiting Windows updates, and repeated system errors.</span></div></div></details><section class="panel"><div class="panel-header"><div class="panel-title">Alert queue</div></div><div class="filter-bar"><input class="field-input" id="cliAlertSearch" placeholder="Search alert, recommendation, or tag…" /><select class="field-select" id="cliAlertSeverity"><option value="">All severities</option><option>critical</option><option>high</option><option>medium</option><option>low</option></select><select class="field-select" id="cliAlertState"><option value="">All states</option><option>new</option><option>acknowledged</option><option>resolved</option></select></div><div id="cliAlertList" class="loading">Loading alerts…</div></section>`;
+  const paint = async () => {
+    const alerts = await window.api.cli.alerts.list(); const state = document.getElementById('cliAlertState').value; const severity = document.getElementById('cliAlertSeverity').value; const query = document.getElementById('cliAlertSearch').value.trim().toLowerCase(); const visible = alerts.filter((item) => (!state || item.status === state) && (!severity || item.severity === severity) && (!query || `${item.title} ${item.recommendation} ${(item.tags || []).join(' ')}`.toLowerCase().includes(query))); const list = document.getElementById('cliAlertList');
+    list.className = visible.length ? 'cli-health-list' : 'empty';
+    list.innerHTML = visible.length ? visible.map((item) => `<article class="cli-health-alert ${escapeHtml(item.severity)}"><div class="cli-health-main"><div class="list-row-badges"><strong>${escapeHtml(item.title)}</strong><span class="badge badge-${item.severity === 'critical' || item.severity === 'high' ? 'high' : 'warn'}">${escapeHtml(item.severity)}</span><span class="badge badge-neutral">${escapeHtml(item.status)}</span></div><p>${escapeHtml(item.recommendation)}</p><div class="cli-alert-list-meta">Seen ${new Date(item.lastSeenAt || item.createdAt).toLocaleString()}${item.tags?.length ? ` · ${item.tags.map((tag) => `#${escapeHtml(tag)}`).join(' ')}` : ''}</div><div class="toolbar"><button class="btn sm primary" data-cli-investigate="${escapeHtml(item.id)}">Investigate</button>${item.status === 'new' ? `<button class="btn sm" data-cli-alert-state="acknowledged" data-cli-alert-id="${escapeHtml(item.id)}">Acknowledge</button>` : ''}${item.status !== 'resolved' ? `<button class="btn sm" data-cli-alert-state="resolved" data-cli-alert-id="${escapeHtml(item.id)}">Resolve</button>` : ''}<button class="btn sm" data-cli-alert-case="${escapeHtml(item.id)}">Open Case</button></div></div></article>`).join('') : 'No local alerts match this filter.';
+    list.querySelectorAll('[data-cli-investigate]').forEach((button) => button.addEventListener('click', () => { cliAlertInvestigationId = button.dataset.cliInvestigate; renderCliAlertInvestigation(cliAlertInvestigationId); }));
+    list.querySelectorAll('[data-cli-alert-state]').forEach((button) => button.addEventListener('click', async () => { await window.api.cli.alerts.update(button.dataset.cliAlertId, { status: button.dataset.cliAlertState }); await paint(); }));
+    list.querySelectorAll('[data-cli-alert-case]').forEach((button) => button.addEventListener('click', async () => { await window.api.cli.cases.create(button.dataset.cliAlertCase); window.navigateTo('local-cases'); }));
+  };
+  document.getElementById('cliAlertState').addEventListener('change', paint); document.getElementById('cliAlertSeverity').addEventListener('change', paint); document.getElementById('cliAlertSearch').addEventListener('input', paint);
+  document.getElementById('scanCliHealthNow').addEventListener('click', async () => { const status = document.getElementById('cliAlertStatus'); status.textContent = 'Checking this device…'; try { await window.api.cli.healthScan(); status.textContent = 'Local check finished.'; await paint(); } catch (error) { status.textContent = error.message || String(error); } });
+  await paint();
+}
+
+function cliInvestigationEvidenceHtml(evidence) {
+  if (!evidence || typeof evidence !== 'object') return '<div class="empty">No detailed sensor payload was recorded for this alert.</div>';
+  const rows = (item) => Object.entries(item || {}).filter(([, value]) => value !== null && value !== undefined && typeof value !== 'object').map(([key, value]) => `<div class="cli-evidence-fact"><span>${escapeHtml(humanize(key))}</span><strong>${escapeHtml(String(value))}</strong></div>`).join('');
+  if (Array.isArray(evidence)) return evidence.length ? evidence.map((item) => `<div class="cli-evidence-record">${rows(item)}</div>`).join('') : '<div class="empty">No matching evidence records.</div>';
+  const facts = rows(evidence);
+  const nested = Object.entries(evidence).filter(([, value]) => Array.isArray(value) && value.length).map(([key, value]) => `<section class="cli-evidence-nested"><h3>${escapeHtml(humanize(key))}</h3>${value.map((item) => `<div class="cli-evidence-record">${rows(item)}</div>`).join('')}</section>`).join('');
+  return `${facts ? `<div class="cli-evidence-record">${facts}</div>` : ''}${nested || (!facts ? '<div class="empty">No detailed sensor payload was recorded for this alert.</div>' : '')}`;
+}
+
+function cliHealthTrend(alert, logs) {
+  const type = String(alert.key || '');
+  const points = logs.filter((log) => log.source === 'local-health-watch' && log.raw).map((log) => {
+    let value = null;
+    if (type.startsWith('disk-space')) {
+      const mount = alert.evidence?.drive;
+      const volume = (log.raw.volumes || []).find((item) => item.mount === mount) || (log.raw.volumes || [])[0];
+      value = volume?.freePct ?? log.raw.diskFreePct;
+    } else if (type === 'memory-pressure') value = log.raw.ram;
+    else if (type === 'cpu-pressure') value = log.raw.cpu;
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) return null;
+    return { at: log.at, value: Number(value) };
+  }).filter(Boolean).sort((a, b) => a.at - b.at).slice(-60);
+  if (points.length < 2) return '<div class="empty">More local samples are needed to draw a trend. Samples are collected while Syscan is open.</div>';
+  const min = Math.min(...points.map((point) => point.value)); const max = Math.max(...points.map((point) => point.value)); const spread = Math.max(1, max - min);
+  const coords = points.map((point, index) => `${Math.round(12 + (index / (points.length - 1)) * 696)},${Math.round(112 - ((point.value - min) / spread) * 82)}`).join(' ');
+  const unit = type.startsWith('disk-space') ? 'free' : 'used';
+  return `<div class="cli-trend-summary"><span>Last ${points.length} local samples</span><strong>${points.at(-1).value}% ${unit}</strong></div><div class="cli-health-chart"><svg viewBox="0 0 720 140" role="img" aria-label="${escapeHtml(alert.title)} trend"><line x1="12" y1="112" x2="708" y2="112" /><polyline points="${coords}" /><circle cx="${coords.split(' ').at(-1).split(',')[0]}" cy="${coords.split(' ').at(-1).split(',')[1]}" r="4" /></svg></div><div class="cli-chart-caption">${new Date(points[0].at).toLocaleString()} <span>to</span> ${new Date(points.at(-1).at).toLocaleString()}</div>`;
+}
+
+async function renderCliAlertInvestigation(alertId) {
+  cliAlertInvestigationId = alertId;
+  let details;
+  try { details = await window.api.cli.alerts.details(alertId); }
+  catch (_) { cliAlertInvestigationId = null; return renderCliLocalAlerts(); }
+  const { alert, logs = [], relatedCases = [] } = details;
+  const existingCase = relatedCases.find((item) => item.status !== 'resolved') || relatedCases[0];
+  const tab = localStorage.getItem(`syscan.cliAlertTab.${alertId}`) || 'overview';
+  const timeline = logs.slice().sort((a, b) => a.at - b.at);
+  const detailRows = logs.filter((item) => item.source !== 'local-health-watch').slice(-24).reverse();
+  content.innerHTML = `<div class="cli-alert-investigation"><div class="cli-case-breadcrumb"><button class="btn sm" id="cliBackAlerts">← System Alerts</button><span>/</span><span>Alert investigation</span></div><section class="panel cli-alert-hero"><div><div class="cli-investigation-kicker">LOCAL DEVICE ALERT <span>·</span> ${escapeHtml(String(alert.id).slice(-12))}</div><h1>${escapeHtml(alert.title)}</h1><div class="toolbar"><span class="badge badge-${alert.severity === 'critical' || alert.severity === 'high' ? 'high' : 'warn'}">${escapeHtml(alert.severity)}</span><span class="badge badge-neutral">${escapeHtml(alert.status)}</span><span class="badge badge-info">${escapeHtml(humanize(alert.key || 'health check'))}</span></div><p class="status-msg">First seen ${new Date(alert.createdAt).toLocaleString()} · Last observed ${new Date(alert.lastSeenAt || alert.createdAt).toLocaleString()}</p></div><div class="cli-alert-hero-actions">${alert.status === 'new' ? '<button class="btn" id="cliAckAlert">✓ Acknowledge</button>' : ''}${alert.status !== 'resolved' ? '<button class="btn" id="cliResolveAlert">Resolve</button>' : ''}${existingCase ? '<button class="btn primary" id="cliOpenCase">Open linked case</button>' : '<button class="btn primary" id="cliCreateCase">Create case</button>'}</div></section><div class="case-tabs cli-investigation-tabs" role="tablist"><button data-cli-alert-tab="overview" role="tab">Overview</button><button data-cli-alert-tab="evidence" role="tab">Evidence <span>${logs.length}</span></button><button data-cli-alert-tab="activity" role="tab">Activity <span>${timeline.length}</span></button></div><section class="cli-alert-page" data-cli-alert-page="overview"><div class="cli-investigation-grid"><div class="detail-main"><section class="panel"><div class="panel-header"><div class="panel-title">Why this alert appeared</div></div><p>${escapeHtml(alert.recommendation || 'Review the local health signal and confirm whether it matches expected device use.')}</p><div class="cli-alert-facts"><div><span>Rule</span><strong>${escapeHtml(humanize(alert.key || 'Local health rule'))}</strong></div><div><span>Source</span><strong>Local device health monitor</strong></div><div><span>Samples reviewed</span><strong>${logs.filter((item) => item.source === 'local-health-watch').length}</strong></div><div><span>Related cases</span><strong>${relatedCases.length}</strong></div></div></section><section class="panel"><div class="panel-header"><div class="panel-title">Recent device health</div><button class="btn sm" data-cli-alert-tab-jump="evidence">View evidence →</button></div>${cliHealthTrend(alert, logs)}</section><section class="panel"><div class="panel-header"><div class="panel-title">Analyst notes and tags</div></div><label class="field-label">Comment<textarea class="field-textarea" id="cliAlertInvestigationComment" rows="4" placeholder="Record what you checked or what should happen next">${escapeHtml(alert.comment || '')}</textarea></label><label class="field-label">Tags, separated by commas<input class="field-input" id="cliAlertInvestigationTags" value="${escapeHtml((alert.tags || []).join(', '))}" placeholder="storage, follow-up" /></label><div class="toolbar"><button class="btn primary" id="cliSaveAlertNotes">Save notes and tags</button><span id="cliAlertSaveStatus" class="status-msg"></span></div></section></div><aside class="detail-rail"><section class="panel"><div class="panel-header"><div class="panel-title">Observed evidence</div></div>${cliInvestigationEvidenceHtml(alert.evidence)}</section><section class="panel"><div class="panel-header"><div class="panel-title">Review guidance</div></div><p>Confirm the measurement and the device context. Syscan’s local rules are indicators, not a diagnosis. Verify before changing a setting or removing anything.</p><div class="cli-approval-note">Human review required for every remediation.</div></section></aside></div></section><section class="cli-alert-page" data-cli-alert-page="evidence" hidden><div class="panel"><div class="panel-header"><div class="panel-title">Health signal trend</div></div>${cliHealthTrend(alert, logs)}</div><div class="panel"><div class="panel-header"><div class="panel-title">Recorded sensor details</div></div>${cliInvestigationEvidenceHtml(alert.evidence)}</div><div class="panel"><div class="panel-header"><div class="panel-title">Related local records</div></div>${detailRows.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Time</th><th>Record</th><th>Details</th></tr></thead><tbody>${detailRows.map((item) => `<tr><td>${new Date(item.at).toLocaleString()}</td><td>${escapeHtml(humanize(item.source || 'health event'))}</td><td>${escapeHtml(item.message || '')}<details class="raw-json"><summary>View record data</summary><pre>${escapeHtml(JSON.stringify(item.raw || {}, null, 2))}</pre></details></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No related log entries have been recorded yet.</div>'}</div></section><section class="cli-alert-page" data-cli-alert-page="activity" hidden><div class="panel"><div class="panel-header"><div class="panel-title">Investigation activity</div><span class="status-msg">Local alert history</span></div>${timeline.length ? `<div class="cli-alert-timeline">${timeline.map((item) => `<article><span class="cli-timeline-dot"></span><div><strong>${escapeHtml(humanize(item.source || 'health monitor'))}</strong><p>${escapeHtml(item.message || '')}</p><time>${new Date(item.at).toLocaleString()}</time></div></article>`).join('')}</div>` : '<div class="empty">No activity recorded yet.</div>'}</div></section></div>`;
+  const activate = (selected) => { content.querySelectorAll('[data-cli-alert-page]').forEach((page) => { page.hidden = page.dataset.cliAlertPage !== selected; }); content.querySelectorAll('[data-cli-alert-tab]').forEach((button) => { const active = button.dataset.cliAlertTab === selected; button.classList.toggle('active', active); button.setAttribute('aria-selected', String(active)); }); localStorage.setItem(`syscan.cliAlertTab.${alertId}`, selected); };
+  content.querySelectorAll('[data-cli-alert-tab]').forEach((button) => button.addEventListener('click', () => activate(button.dataset.cliAlertTab)));
+  content.querySelectorAll('[data-cli-alert-tab-jump]').forEach((button) => button.addEventListener('click', () => activate(button.dataset.cliAlertTabJump)));
+  activate(tab);
+  document.getElementById('cliBackAlerts').addEventListener('click', () => { cliAlertInvestigationId = null; renderCliLocalAlerts(); });
+  document.getElementById('cliSaveAlertNotes').addEventListener('click', async () => { const status = document.getElementById('cliAlertSaveStatus'); try { await window.api.cli.alerts.update(alertId, { comment: document.getElementById('cliAlertInvestigationComment').value, tags: document.getElementById('cliAlertInvestigationTags').value.split(',') }); status.textContent = 'Saved on this device.'; } catch (error) { status.textContent = error.message || String(error); } });
+  document.getElementById('cliAckAlert')?.addEventListener('click', async () => { await window.api.cli.alerts.update(alertId, { status: 'acknowledged' }); renderCliAlertInvestigation(alertId); });
+  document.getElementById('cliResolveAlert')?.addEventListener('click', async () => { await window.api.cli.alerts.update(alertId, { status: 'resolved' }); renderCliAlertInvestigation(alertId); });
+  document.getElementById('cliCreateCase')?.addEventListener('click', async () => { await window.api.cli.cases.create(alertId); window.navigateTo('local-cases'); });
+  document.getElementById('cliOpenCase')?.addEventListener('click', () => window.navigateTo('local-cases'));
+}
+
+async function renderCliLocalCases() {
+  content.innerHTML = `<h1 class="page-title">Local Cases</h1><div class="page-sub">Track system maintenance and investigation work from local health alerts. Status changes and comments are stored on this device.</div><section class="panel"><div class="panel-header"><div class="panel-title">Cases</div><button class="btn sm" id="refreshCliCases">Refresh</button></div><div id="cliCasesList" class="loading">Loading cases…</div></section>`;
+  const paint = async () => { const cases = await window.api.cli.cases.list(); const list = document.getElementById('cliCasesList'); list.className = cases.length ? 'cli-case-list' : 'empty'; list.innerHTML = cases.length ? cases.map((item) => `<article class="panel cli-local-case"><div class="panel-header"><div class="panel-title">${escapeHtml(item.title)}</div><span class="badge badge-neutral">${escapeHtml(item.severity)} · ${escapeHtml(item.status)}</span></div><div class="case-score-strip"><label class="field-label">Status<select class="field-select" data-cli-case-status="${escapeHtml(item.id)}"><option ${item.status==='new'?'selected':''}>new</option><option ${item.status==='in-progress'?'selected':''}>in-progress</option><option ${item.status==='resolved'?'selected':''}>resolved</option></select></label><label class="field-label">Assignee<input class="field-input" data-cli-case-assignee="${escapeHtml(item.id)}" value="${escapeHtml(item.assignee || '')}" placeholder="Person or team" /></label></div><label class="field-label block">Comment<textarea class="field-textarea" rows="3" data-cli-case-comment="${escapeHtml(item.id)}">${escapeHtml(item.comment || '')}</textarea></label><div class="toolbar"><button class="btn primary" data-cli-case-save="${escapeHtml(item.id)}">Save case</button><button class="btn" data-cli-case-alert="${escapeHtml(item.alertId)}">Investigate source alert</button></div></article>`).join('') : 'No local cases yet. Open a case from a local alert to start tracking it.'; list.querySelectorAll('[data-cli-case-save]').forEach((button) => button.addEventListener('click', async () => { const id = button.dataset.cliCaseSave; await window.api.cli.cases.update(id, { status: list.querySelector(`[data-cli-case-status="${CSS.escape(id)}"]`).value, assignee: list.querySelector(`[data-cli-case-assignee="${CSS.escape(id)}"]`).value, comment: list.querySelector(`[data-cli-case-comment="${CSS.escape(id)}"]`).value }); await paint(); })); list.querySelectorAll('[data-cli-case-alert]').forEach((button) => button.addEventListener('click', () => { cliAlertInvestigationId = button.dataset.cliCaseAlert; window.navigateTo('local-alerts'); })); };
+  document.getElementById('refreshCliCases').addEventListener('click', paint); await paint();
+}
+
+async function renderCliLocalLogs() {
+  content.innerHTML = `<h1 class="page-title">Local System Logs</h1><div class="page-sub">Local health samples and alert state changes recorded by Syscan CLI on this device.</div><section class="panel"><div class="panel-header"><div class="panel-title">Health log</div><button class="btn sm" id="refreshCliLogs">Refresh</button></div><div id="cliLocalLogList" class="loading">Loading logs…</div></section>`;
+  const paint = async () => { const logs = await window.api.cli.logs(); const list = document.getElementById('cliLocalLogList'); list.className = logs.length ? '' : 'empty'; list.innerHTML = logs.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Time</th><th>Source</th><th>Message</th><th>Details</th></tr></thead><tbody>${logs.map((item) => `<tr><td>${new Date(item.at || item.createdAt).toLocaleString()}</td><td>${escapeHtml(item.source || 'local-health-watch')}</td><td>${escapeHtml(item.message || '')}</td><td><details class="raw-json"><summary>raw</summary><pre>${escapeHtml(JSON.stringify(item.raw || item, null, 2))}</pre></details></td></tr>`).join('')}</tbody></table></div>` : 'No local health logs yet.'; };
+  document.getElementById('refreshCliLogs').addEventListener('click', paint); await paint();
 }
 
 async function loadScoreAndStats() {

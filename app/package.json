@@ -8,6 +8,7 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "test": "node --test",
     "dist": "electron-packager . \"Syscan - SIAT, SIEM and AI Pentesting Tool\" --platform=win32 --arch=x64 --out=dist --overwrite --ignore=dist --icon=assets/Syscan_logo.ico"
   },
   "dependencies": {

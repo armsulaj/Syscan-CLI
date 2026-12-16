@@ -3,8 +3,42 @@
 // ---------------------------------------------------------------------------
 window.appState = { version: '', isAdmin: false, reportsDir: '' };
 window.currentPage = null;
-let currentMode = 'cli';
+const supportedModes = ['cli', 'siem', 'attk'];
+let currentMode = supportedModes.includes(localStorage.getItem('syscan.lastMode')) ? localStorage.getItem('syscan.lastMode') : 'cli';
 Object.defineProperty(window, 'currentMode', { get: () => currentMode });
+
+function defaultPageForMode(mode) { return mode === 'siem' ? 'overview' : mode === 'attk' ? 'attk-ai' : 'dashboard'; }
+function pageForMode(mode) {
+  const saved = localStorage.getItem(`syscan.lastPage.${mode}`);
+  return navItemsForMode(mode).some((item) => item.key === saved) ? saved : defaultPageForMode(mode);
+}
+function updateWorkspaceContext(page = window.currentPage) {
+  const appName = currentMode === 'siem' ? 'Syscan SIEM' : currentMode === 'attk' ? 'Syscan ATTK' : 'Syscan CLI';
+  const appNameEl = document.getElementById('workspaceAppName');
+  const pageNameEl = document.getElementById('workspacePageName');
+  const mark = document.getElementById('workspaceMark');
+  if (appNameEl) appNameEl.textContent = appName;
+  if (pageNameEl) pageNameEl.textContent = navItemsForMode(currentMode).find((item) => item.key === page)?.label || 'Workspace';
+  if (mark) mark.textContent = currentMode === 'siem' ? '◎' : currentMode === 'attk' ? '⌁' : '✦';
+}
+
+function setAppearance(appearance) {
+  const light = appearance === 'light';
+  document.body.classList.toggle('theme-light', light);
+  const button = document.getElementById('appearanceToggleBtn');
+  const label = document.getElementById('appearanceToggleLabel');
+  if (button) {
+    button.setAttribute('aria-label', `Appearance: ${light ? 'Light' : 'Dark high contrast'}`);
+    button.setAttribute('aria-pressed', light ? 'true' : 'false');
+    button.title = `Switch to ${light ? 'Dark · High Contrast' : 'Light'} mode`;
+  }
+  if (label) label.textContent = light ? 'Nebula Light' : 'Dark · High Contrast';
+  const iconEl = button?.querySelector('.appearance-toggle-icon');
+  if (iconEl) iconEl.textContent = light ? '✧' : '☾';
+  localStorage.setItem('syscan.appearance', light ? 'light' : 'dark');
+}
+setAppearance(localStorage.getItem('syscan.appearance') || 'dark');
+document.getElementById('appearanceToggleBtn')?.addEventListener('click', () => setAppearance(document.body.classList.contains('theme-light') ? 'dark' : 'light'));
 
 function navItemsForMode(mode) {
   if (mode === 'siem') return SIEM_NAV;
@@ -15,32 +49,76 @@ function navItemsForMode(mode) {
 function renderNav() {
   const navEl = document.getElementById('nav');
   const items = navItemsForMode(currentMode);
+  if (currentMode === 'siem') {
+    const categories = [...new Set(items.map((item) => item.group || 'Workspace'))];
+    const savedOpen = localStorage.getItem('syscan.siem.navOpen') || 'Dashboard';
+    const activePage = window.currentPage || defaultPageForMode(currentMode);
+    const activeGroup = items.find((item) => item.key === activePage)?.group;
+    const openGroup = categories.includes(activeGroup) ? activeGroup : savedOpen;
+    const pagesByGroup = new Map(categories.map((group) => [group, items.filter((item) => (item.group || 'Workspace') === group)]));
+    navEl.innerHTML = categories.map((group, index) => {
+      const expanded = group === openGroup;
+      const id = `siem-nav-category-${index}`;
+      const pages = pagesByGroup.get(group).map((item) =>
+        `<button class="nav-item" data-page="${item.key}" title="${escapeHtml(item.label)}">${icon(item.icon)}<span>${escapeHtml(item.label)}</span>${item.planned ? '<small class="nav-planned">Planned</small>' : ''}</button>`
+      ).join('');
+      return `<section class="nav-category${expanded ? ' expanded' : ''}"><button class="nav-category-toggle" type="button" aria-expanded="${expanded}" aria-controls="${id}"><span>${escapeHtml(group)}</span><span class="nav-category-chevron" aria-hidden="true">›</span></button><div class="nav-category-pages" id="${id}"${expanded ? '' : ' hidden'}>${pages}</div></section>`;
+    }).join('');
+    navEl.querySelectorAll('.nav-category-toggle').forEach((button) => button.addEventListener('click', () => {
+      const category = button.closest('.nav-category');
+      const expanded = !category.classList.contains('expanded');
+      category.classList.toggle('expanded', expanded);
+      button.setAttribute('aria-expanded', String(expanded));
+      category.querySelector('.nav-category-pages').hidden = !expanded;
+      if (expanded) localStorage.setItem('syscan.siem.navOpen', button.querySelector('span').textContent);
+    }));
+  } else {
   let lastGroup = null;
   navEl.innerHTML = items
     .map((item) => {
       const groupHtml = item.group && item.group !== lastGroup ? `<div class="nav-group-header">${escapeHtml(item.group)}</div>` : '';
       lastGroup = item.group || lastGroup;
-      return `${groupHtml}<button class="nav-item" data-page="${item.key}" title="${escapeHtml(item.label)}">${icon(item.icon)}<span>${escapeHtml(item.label)}</span></button>`;
+      return `${groupHtml}<button class="nav-item" data-page="${item.key}" title="${escapeHtml(item.label)}">${icon(item.icon)}<span>${escapeHtml(item.label)}</span>${item.planned ? '<small class="nav-planned">Planned</small>' : ''}</button>`;
     })
     .join('');
+  }
   navEl.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.setAttribute('aria-current', btn.dataset.page === window.currentPage ? 'page' : 'false');
     btn.addEventListener('click', () => navigateTo(btn.dataset.page));
   });
+  document.querySelectorAll('.mode-btn').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === currentMode)));
+  updateWorkspaceContext();
 }
 
 function setActiveNav(page) {
   document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.page === page);
+    const active = btn.dataset.page === page;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-current', active ? 'page' : 'false');
   });
 }
 
 function navigateTo(page) {
   if (window.currentPage === 'live' && page !== 'live') window.api.stopLive();
   window.currentPage = page;
+  if (currentMode === 'siem') {
+    const group = SIEM_NAV.find((item) => item.key === page)?.group;
+    if (group) {
+      localStorage.setItem('syscan.siem.navOpen', group);
+      const section = [...document.querySelectorAll('.nav-category')].find((node) => node.querySelector('.nav-category-toggle span')?.textContent === group);
+      if (section) {
+        section.classList.add('expanded');
+        section.querySelector('.nav-category-toggle')?.setAttribute('aria-expanded', 'true');
+        section.querySelector('.nav-category-pages').hidden = false;
+      }
+    }
+  }
+  localStorage.setItem(`syscan.lastPage.${currentMode}`, page);
   setActiveNav(page);
   if (currentMode === 'siem') renderSiemPage(page);
   else if (currentMode === 'attk') renderAttkPage(page);
   else renderCliPage(page);
+  updateWorkspaceContext(page);
   window.refreshAiAssistantContext?.();
 }
 window.navigateTo = navigateTo;
@@ -49,7 +127,7 @@ function applyBrand() {
   const titleEl = document.getElementById('brandTitle');
   const logoEl = document.getElementById('brandLogo');
   const bodyEl = document.body;
-  bodyEl.classList.remove('mode-siem', 'mode-attk');
+  bodyEl.classList.remove('mode-cli', 'mode-siem', 'mode-attk');
   if (currentMode === 'siem') {
     titleEl.innerHTML = 'SYSCAN<span>SIEM</span>';
     logoEl.src = '../assets/SyscanSIEM_logo.png';
@@ -61,17 +139,27 @@ function applyBrand() {
   } else {
     titleEl.innerHTML = 'SYSCAN<span>CLI</span>';
     logoEl.src = '../assets/SyscanCLI_logo.png';
+    bodyEl.classList.add('mode-cli');
   }
+  updateWorkspaceContext();
 }
 
 function switchMode(mode) {
-  if (mode === currentMode) return;
+  if (!supportedModes.includes(mode) || mode === currentMode) return;
+  localStorage.setItem(`syscan.lastPage.${currentMode}`, window.currentPage || defaultPageForMode(currentMode));
   if (window.currentPage === 'live') window.api.stopLive();
+  window.stopCliTransientWork?.();
+  closeFlyout();
+  closeArticleDrawer();
+  document.getElementById('siemSearchResults')?.classList.remove('open');
+  const searchInput = document.getElementById('siemSearchInput');
+  if (searchInput) searchInput.value = '';
+  localStorage.setItem('syscan.lastMode', mode);
   currentMode = mode;
-  document.querySelectorAll('.mode-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.mode === mode));
+  document.querySelectorAll('.mode-btn').forEach((btn) => { btn.classList.toggle('active', btn.dataset.mode === mode); btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode)); });
   applyBrand();
   renderNav();
-  navigateTo(navItemsForMode(mode)[0].key);
+  navigateTo(pageForMode(mode));
 }
 
 document.querySelectorAll('.mode-btn').forEach((btn) => {
@@ -124,6 +212,11 @@ function openFlyout(title, bodyHtml) {
 }
 function closeFlyout() {
   document.getElementById('siemFlyout').classList.remove('open');
+  if (window.syscanInvestigationContext?.surface === 'preview') {
+    window.syscanInvestigationContext = null;
+    window.syscanInvestigationContextPending = null;
+    window.refreshAiAssistantContext?.();
+  }
 }
 window.openFlyout = openFlyout;
 window.closeFlyout = closeFlyout;
@@ -156,18 +249,19 @@ function wireSiemGlobalSearch() {
       return;
     }
     resultsEl.innerHTML =
-      resultGroup('Logs', logs, (l) => `<div class="siem-search-result" data-go="logs"><div>${escapeHtml(l.message)}</div><div class="sr-sub">${escapeHtml(l.source)}</div></div>`) +
-      resultGroup('Alerts', alerts, (a) => `<div class="siem-search-result" data-go="alerts"><div>${escapeHtml(a.title)}</div><div class="sr-sub">${escapeHtml(a.source || '')}</div></div>`) +
+      resultGroup('Logs', logs, (l) => `<div class="siem-search-result" data-go="logs" data-record="${escapeHtml(l.id)}"><div>${escapeHtml(l.message)}</div><div class="sr-sub">${escapeHtml(l.source)}</div></div>`) +
+      resultGroup('Alerts', alerts, (a) => `<div class="siem-search-result" data-go="alerts" data-record="${escapeHtml(a.id)}"><div>${escapeHtml(a.title)}</div><div class="sr-sub">${escapeHtml(a.source || '')}</div></div>`) +
       resultGroup('Cases', cases, (c) => `<div class="siem-search-result" data-go="cases" data-case="${c.id}"><div>${escapeHtml(c.title)}</div><div class="sr-sub">${humanize(c.status)}</div></div>`);
     resultsEl.classList.add('open');
     resultsEl.querySelectorAll('[data-go]').forEach((row) =>
       row.addEventListener('click', () => {
         closeResults();
         input.value = '';
-        if (row.dataset.go === 'cases' && row.dataset.case) {
-          caseViewState = { mode: 'detail', caseId: row.dataset.case };
-        }
-        navigateTo(row.dataset.go);
+        const page = row.dataset.go;
+        navigateTo(page);
+        if (page === 'cases' && row.dataset.case) { caseViewState = { mode: 'detail', caseId: row.dataset.case }; renderSiemCases(); }
+        if (page === 'alerts' && row.dataset.record) { alertViewState = { mode: 'detail', alertId: row.dataset.record }; renderSiemAlerts(); }
+        if (page === 'logs' && row.dataset.record) { logInvestigationId = row.dataset.record; renderLogInvestigation(logInvestigationId); }
       })
     );
   }
@@ -205,9 +299,26 @@ async function boot() {
 
   applyBrand();
   renderNav();
-  navigateTo('dashboard');
+  document.querySelectorAll('.mode-btn').forEach((button) => { button.classList.toggle('active', button.dataset.mode === currentMode); button.setAttribute('aria-pressed', String(button.dataset.mode === currentMode)); });
+  navigateTo(pageForMode(currentMode));
   initAiAssistant();
   wireSiemGlobalSearch();
+  const timeRange = document.getElementById('siemTimeRange');
+  const savedRange = localStorage.getItem('siem.timeRangeHours') || '24';
+  timeRange.value = savedRange;
+  window.siemTimeRangeHours = Number(savedRange);
+  timeRange.addEventListener('change', () => {
+    window.siemTimeRangeHours = Number(timeRange.value) || 24;
+    localStorage.setItem('siem.timeRangeHours', String(window.siemTimeRangeHours));
+    if (currentMode === 'siem' && window.currentPage === 'overview') navigateTo('overview');
+  });
+  const density = document.getElementById('siemDensity');
+  const applyDensity = (value) => {
+    document.body.classList.toggle('density-comfortable', value === 'comfortable');
+    density.value = value;
+  };
+  applyDensity(localStorage.getItem('siem.rowDensity') || 'compact');
+  density.addEventListener('change', () => { applyDensity(density.value); localStorage.setItem('siem.rowDensity', density.value); });
 }
 
 boot();
