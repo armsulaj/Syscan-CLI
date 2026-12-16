@@ -4,7 +4,6 @@
   "version": "2.1.0",
   "description": "Syscan - SIAT, SIEM and AI Pentesting Tool",
   "main": "main.js",
-  "author": "armsulaj",
   "license": "MIT",
   "scripts": {
     "start": "electron .",

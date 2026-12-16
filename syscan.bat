@@ -5,7 +5,7 @@ setlocal EnableDelayedExpansion
 set "SYSCAN_VERSION=2.1.0"
 set "SYSCAN_REPO=https://github.com/armsulaj/Syscan-CLI"
 
-title Syscan CLI v%SYSCAN_VERSION% - by armsulaj
+title Syscan CLI v%SYSCAN_VERSION%
 color 0c
 
 if not exist reports mkdir reports
@@ -89,7 +89,7 @@ exit /b
 cls
 echo =====================================================================================================================
 echo    SYSCAN CLI  v%SYSCAN_VERSION%  //  SYSTEM DIAGNOSTIC TOOLKIT
-echo    by armsulaj   -   %SYSCAN_REPO%
+echo    %SYSCAN_REPO%
 echo =====================================================================================================================
 if "%IS_ADMIN%"=="1" (
     echo    Privilege Level : ADMINISTRATOR
@@ -350,7 +350,6 @@ echo ABOUT SYSCAN CLI
 echo =========================================
 echo.
 echo Version    : %SYSCAN_VERSION%
-echo Author     : armsulaj
 echo Repository : %SYSCAN_REPO%
 echo Privilege  : %IS_ADMIN_LABEL%
 echo.

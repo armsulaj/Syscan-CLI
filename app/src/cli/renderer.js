@@ -702,7 +702,6 @@ function renderTools() {
     <div class="panel about-card">
       <div class="panel-header"><div class="panel-title">About Syscan CLI</div></div>
       <p><span class="about-label">Version</span> ${escapeHtml(window.appState.version)}</p>
-      <p><span class="about-label">Author</span> armsulaj</p>
       <p><span class="about-label">Repository</span> <a class="link" id="repoLink">github.com/armsulaj/Syscan-CLI</a></p>
       <p><span class="about-label">Reports Folder</span> ${escapeHtml(window.appState.reportsDir)}</p>
     </div>
